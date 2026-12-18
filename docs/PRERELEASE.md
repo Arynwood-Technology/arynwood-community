@@ -1,8 +1,18 @@
 # Arynwood Grove release notes
 
-Version: `0.7.5`
+Version: `0.7.6`
 
 Arynwood Community is now **Arynwood Grove**: "The Grove, your community – your choices." A Community 0.3 install upgrades in place.
+
+## 0.7.6
+
+Fixes
+
+- **Chat stays connected.** Public chat, and the host's own IRC client, dropped after a few minutes in a quiet room and never came back: the Grove sent the page nothing while nobody talked, so nginx (after five minutes) and Cloudflare closed the idle connection, and the page didn't try again. The Grove now tells the page it is alive every 25 seconds. A connection that drops anyway, from a phone that slept, a change of network or a server restart, connects again on its own after 2, 5, 10, 30 and then every 60 seconds, and at once when the network comes back or the page is shown again; it rejoins the rooms that were open and keeps a nickname changed with /nick. An IRC server that stops answering is dropped after about five minutes instead of hanging. **Disconnect** and /quit stay disconnected.
+
+Changes for the host
+
+- **Package and service metadata.** The members' page package names its description, licence (AGPL-3.0-only), homepage and repository, and every systemd unit links to `deploy/README.md`, which `systemctl status` shows. The README and the package name Arynwood LLC as the copyright holder.
 
 ## 0.7.5
 
