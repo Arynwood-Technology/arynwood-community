@@ -10,6 +10,15 @@ let selfNick = 'mcp'
 let whoisAccum: Partial<WhoisInfo> = {}
 // Public chat's room, which it never leaves; '' for the host's own client.
 let room = ''
+// Staying connected (see below): what the person connected with, while they still want it.
+let wanted: ConnectConfig | null = null
+let everUp = false
+let upSince = 0
+let attempt = 0
+let beating = false         // this Grove sends pings; older ones don't, and then silence proves nothing
+let lastHeard = 0
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let silenceTimer: ReturnType<typeof setTimeout> | undefined
 
 function store() { return useAppStore.getState() }
 function set(p: Partial<ReturnType<typeof useAppStore.getState>>) { useAppStore.setState(p) }
@@ -211,6 +220,8 @@ function handleIRCLine(raw: string) {
   // ── Connection / registration ────────────────────────────────────────────
   if (command === '001') {
     selfNick = params[0] ?? selfNick
+    everUp = true
+    upSince = Date.now()
     set({ ircConnected: true, ircConnecting: false, ircNick: selfNick })
     pushMsg('server', sysMsg(params[1] ?? 'Welcome to IRC'))
     return
@@ -300,7 +311,11 @@ function handleIRCLine(raw: string) {
   if (command === 'QUIT') removeUserAll(nick)
   if (command === 'NICK') {
     renameUserAll(nick, params[0] ?? nick)
-    if (nick === selfNick) { selfNick = params[0] ?? nick; set({ ircNick: selfNick }) }
+    if (nick === selfNick) {
+      selfNick = params[0] ?? nick
+      set({ ircNick: selfNick })
+      if (wanted) wanted = { ...wanted, nick: selfNick }  // reconnect under the nick they chose with /nick
+    }
   }
 
   // ── Display messages ──────────────────────────────────────────────────────
@@ -530,15 +545,73 @@ export function publicNick(pattern: string) {
 }
 export function rememberNick(nick: string) { try { localStorage.setItem('grove_chat_nick', nick) } catch { /* private window */ } }
 
-export function ircConnect(config: {
+type ConnectConfig = {
   host: string; port: number; nick: string; channels: string[]; realname?: string; socks5_proxy?: string; nick_password?: string
   /** Public chat: the server picks the server and room, so only the nickname is sent. */
   publicChat?: boolean
-}) {
-  if (ws) { ws.onclose = null; ws.close() }
-  selfNick = config.nick
-  room = config.publicChat ? config.channels[0] ?? '' : ''
+}
 
+// ── Staying connected ─────────────────────────────────────────────────────────
+// The Grove sends {"type":"ping"} every 25 seconds. Hearing nothing for SILENT_MS means the socket died
+// without closing (a phone that slept, a change of network), so it is dropped. A connection that drops
+// while the person still wants it is opened again after a growing pause, and at once when the browser
+// comes back online or the page is shown again. Only a connection that got as far as the IRC server's
+// welcome is retried: a first attempt that fails reports why and stops.
+const SILENT_MS = 70_000
+const RETRY_MS = [2_000, 5_000, 10_000, 30_000, 60_000]
+const STEADY_MS = 60_000    // up this long, and the next drop starts the pauses again from the first
+
+function heard() {
+  lastHeard = Date.now()
+  clearTimeout(silenceTimer)
+  if (beating) silenceTimer = setTimeout(() => { if (ws) drop() }, SILENT_MS)
+}
+
+/** Forget the current socket without waiting for it to finish closing, and retry if they still want it. */
+function drop() {
+  const sock = ws
+  ws = null
+  if (sock) { sock.onclose = null; sock.onerror = null; sock.onmessage = null; try { sock.close() } catch { /* already gone */ } }
+  dropped()
+}
+
+function dropped() {
+  clearTimeout(silenceTimer)
+  set({ ircConnected: false, ircConnecting: false })
+  if (!wanted || !everUp || retryTimer) return
+  if (upSince && Date.now() - upSince > STEADY_MS) attempt = 0
+  upSince = 0
+  const wait = RETRY_MS[Math.min(attempt++, RETRY_MS.length - 1)]
+  pushMsg('server', sysMsg(`Connection lost. Connecting again in ${wait / 1000} s…`))
+  retryTimer = setTimeout(reopen, wait)
+}
+
+function reopen() {
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+  if (!wanted || ws) return
+  // Rejoin every room that was open, not only the ones connected with.
+  const rooms = room ? [room] : store().ircChannelList.filter(c => /^[#&]/.test(c))
+  set({ ircConnecting: true, ircUsers: named(), ircUserPrefixes: named() })
+  open({ ...wanted, channels: rooms.length ? rooms : wanted.channels })
+}
+
+function wake() {
+  if (!wanted || !everUp) return
+  if (ws && beating && Date.now() - lastHeard > SILENT_MS) drop()
+  if (!ws) reopen()
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', wake)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake() })
+}
+
+export function ircConnect(config: ConnectConfig) {
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+  wanted = config
+  everUp = false
+  attempt = 0
   set({
     ircConnecting: true, ircConnected: false, ircNick: config.nick, ircAway: false,
     ircMessages: named(), ircUsers: named(), ircUserPrefixes: named(), ircTopics: named(),
@@ -546,34 +619,60 @@ export function ircConnect(config: {
     ircChannelList: ['server', ...config.channels],
     ircActiveChannel: config.channels[0] ?? 'server',
   })
+  open(config)
+}
 
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/community-api/${config.publicChat ? 'chat' : 'irc'}/ws`)
+function open(config: ConnectConfig) {
+  if (ws) { ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.close() }
+  selfNick = config.nick
+  room = config.publicChat ? config.channels[0] ?? '' : ''
+  beating = false
 
-  ws.onopen = () => ws!.send(JSON.stringify(config.publicChat ? { nick: config.nick } : {
-    host: config.host, port: config.port, nick: config.nick,
-    channels: config.channels, realname: config.realname ?? 'Arynwood Grove',
-    ...(config.socks5_proxy ? { socks5_proxy: config.socks5_proxy } : {}),
-    ...(config.nick_password ? { nick_password: config.nick_password } : {}),
-  }))
+  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/community-api/${config.publicChat ? 'chat' : 'irc'}/ws`)
+  ws = sock
 
-  ws.onmessage = (e) => {
+  sock.onopen = () => {
+    heard()
+    sock.send(JSON.stringify(config.publicChat ? { nick: config.nick } : {
+      host: config.host, port: config.port, nick: config.nick,
+      channels: config.channels, realname: config.realname ?? 'Arynwood Grove',
+      ...(config.socks5_proxy ? { socks5_proxy: config.socks5_proxy } : {}),
+      ...(config.nick_password ? { nick_password: config.nick_password } : {}),
+    }))
+  }
+
+  sock.onmessage = (e) => {
+    if (ws !== sock) return
     let data
     try { data = JSON.parse(e.data) } catch { return }
+    if (data.type === 'ping') beating = true
+    heard()
     if (data.type === 'status')     pushMsg('server', sysMsg(data.message))
     else if (data.type === 'error') { pushMsg('server', { ...sysMsg(`Error: ${data.message}`), type: 'error' }); set({ ircConnecting: false, ircConnected: false }) }
     else if (data.type === 'disconnect') { pushMsg('server', { ...sysMsg(data.message), type: 'error' }); set({ ircConnected: false }) }
     else if (data.type === 'irc')   handleIRCLine(data.msg.raw)
   }
 
-  ws.onerror = () => {
-    pushMsg('server', { ...sysMsg('Lost contact with Arynwood Grove. Check that it is still running.'), type: 'error' })
+  sock.onerror = () => {
+    if (ws !== sock) return
+    // A retry follows from onclose; without one, say what happened.
+    if (!(wanted && everUp)) pushMsg('server', { ...sysMsg('Lost contact with Arynwood Grove. Check that it is still running.'), type: 'error' })
     set({ ircConnecting: false, ircConnected: false })
   }
-  ws.onclose = () => set({ ircConnected: false, ircConnecting: false })
+  sock.onclose = () => {
+    if (ws !== sock) return
+    ws = null
+    dropped()
+  }
 }
 
 export function ircDisconnect() {
-  if (ws) { ws.onclose = null; ws.close(); ws = null }
+  wanted = null
+  everUp = false
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+  clearTimeout(silenceTimer)
+  if (ws) { ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.close(); ws = null }
   set({ ircConnected: false, ircConnecting: false })
 }
 

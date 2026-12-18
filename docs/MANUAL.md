@@ -73,6 +73,14 @@ and does not reach ChanServ. A Grove's sign-in does not register or protect an
 IRC nickname. On a Grove without a room, Public chat is the host's own IRC
 client, under host tools.
 
+Chat stays connected in a quiet room: the Grove tells the page it is alive every
+25 seconds, so nothing in between closes the connection for being idle. If the
+connection drops anyway (a phone that slept, a change of network, a server
+restart), the page connects again on its own after a short pause that grows with
+each try, and at once when the network comes back or the page is shown again. It
+rejoins the rooms that were open and keeps a nickname changed with /nick.
+**Disconnect** or /quit stays disconnected.
+
 The room is private unless an owner opens it in Grove admin (**Who can find and
 join**). Private, it is left off the IRC network's channel list and locked with a
 key only the Grove knows, so nobody can find it or wander in from KVIrc, The

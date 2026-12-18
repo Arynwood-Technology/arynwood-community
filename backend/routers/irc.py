@@ -74,6 +74,13 @@ async def save_client_config(cfg: dict):
 
 
 TLS_PORTS = (6697, 6660, 7000, 7070)
+# A quiet room sends the browser nothing for minutes, and what sits between them (nginx's
+# proxy_read_timeout, Cloudflare) closes a WebSocket that carries nothing; so the relay says it is
+# alive this often, and the page reconnects when it stops hearing it.
+HEARTBEAT = 25.0
+# Seconds of silence from the IRC server before the relay PINGs it; as long again with no answer and
+# the connection is treated as dead (servers ping their clients every minute or two).
+IRC_IDLE = 150.0
 
 
 @router.websocket("/ws")
@@ -175,14 +182,20 @@ async def relay(ws: WebSocket, host, port, use_ssl, socks5, nick, nick_password,
         async def read_irc():
             """Pump IRC server → WebSocket: handle PING, auth, JOIN, and forward all messages."""
             nonlocal registered, channel_joined, nick
+            pinged = False
             try:
                 while not stop_event.is_set():
                     try:
-                        line = await asyncio.wait_for(irc_reader.readline(), timeout=300)
+                        line = await asyncio.wait_for(irc_reader.readline(), timeout=IRC_IDLE)
                     except asyncio.TimeoutError:
+                        if pinged:
+                            await send({"type": "disconnect", "message": f"{host} stopped answering, so the connection was dropped."})
+                            break
+                        pinged = True
                         irc_writer.write(b"PING :keepalive\r\n")
                         await irc_writer.drain()
                         continue
+                    pinged = False
 
                     if not line:
                         await send({"type": "disconnect", "message": "Server closed the connection"})
@@ -287,14 +300,24 @@ async def relay(ws: WebSocket, host, port, use_ssl, socks5, nick, nick_password,
             finally:
                 stop_event.set()
 
-        task_irc = asyncio.create_task(read_irc())
-        task_ws  = asyncio.create_task(read_ws())
+        async def heartbeat():
+            """Send the browser {"type": "ping"} every HEARTBEAT seconds; a send that fails means it has gone."""
+            try:
+                while not stop_event.is_set():
+                    await asyncio.sleep(HEARTBEAT)
+                    await ws.send_json({"type": "ping"})
+            except Exception:
+                pass
+            finally:
+                stop_event.set()
 
-        await asyncio.wait([task_irc, task_ws], return_when=asyncio.FIRST_COMPLETED)
+        tasks = [asyncio.create_task(read_irc()), asyncio.create_task(read_ws()), asyncio.create_task(heartbeat())]
 
-        task_irc.cancel()
-        task_ws.cancel()
-        await asyncio.gather(task_irc, task_ws, return_exceptions=True)
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     except WebSocketDisconnect:
         pass
