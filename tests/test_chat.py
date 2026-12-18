@@ -19,8 +19,9 @@ class ChatTests(unittest.TestCase):
     invite = test_hub.HubTests.invite
     host_and_member = test_hub.HubTests.host_and_member
 
-    def run_chat(self, client, first, server_lines=b':server 001 x :Welcome\r\n:server 376 x :End\r\n'):
-        """Connects to Public chat against a stand-in IRC server; returns (where it connected, what it sent, replies)."""
+    def run_chat(self, client, first, server_lines=b':server 001 x :Welcome\r\n:server 376 x :End\r\n', stays_open=False, until=('disconnect', 'error')):
+        """Connects to Public chat against a stand-in IRC server; returns (where it connected, what it sent, replies).
+        A server that stays open sends its lines and then nothing more, like a quiet room."""
         class Writer:
             def __init__(self): self.data = b''; self.closed = False
             def write(self, data): self.data += data
@@ -33,14 +34,15 @@ class ChatTests(unittest.TestCase):
             targets.append((args, kwargs))
             reader = asyncio.StreamReader()
             reader.feed_data(server_lines)
-            reader.feed_eof()
+            if not stays_open:
+                reader.feed_eof()
             return reader, writer
         with patch.object(irc.asyncio, 'open_connection', connect):
             with client.websocket_connect('/api/chat/ws') as ws:
                 ws.send_json(first)
                 while True:
                     reply = ws.receive_json(); replies.append(reply)
-                    if reply['type'] in ('disconnect', 'error'): break
+                    if reply['type'] in until: break
         return targets, writer, replies
 
     def test_settings(self):
@@ -84,6 +86,23 @@ class ChatTests(unittest.TestCase):
             # Host tools stay off for members: the host's own IRC relay is still closed to them.
             with self.assertRaises(Exception):
                 with member.websocket_connect('/api/irc/ws') as ws: ws.receive_json()
+
+    def test_a_quiet_room_stays_connected(self):
+        # Nothing from the IRC server: the relay still tells the browser it is alive, so proxies keep the socket open.
+        with patch.dict(os.environ, ROGUEFEST), patch.object(irc, 'HEARTBEAT', 0.05):
+            host, member, _ = self.host_and_member()
+            _, writer, replies = self.run_chat(member, {'nick': 'RogueGuest123'}, stays_open=True, until=('ping',))
+            self.assertEqual(replies[-1], {'type': 'ping'})
+            self.assertNotIn({'type': 'disconnect'}, [{'type': r['type']} for r in replies])
+
+    def test_a_dead_irc_server_is_dropped(self):
+        # The server stops answering: one PING after IRC_IDLE, and after as long again the browser hears why.
+        with patch.dict(os.environ, ROGUEFEST), patch.object(irc, 'IRC_IDLE', 0.05):
+            host, member, _ = self.host_and_member()
+            _, writer, replies = self.run_chat(member, {'nick': 'RogueGuest123'}, stays_open=True)
+            self.assertEqual(writer.data.count(b'PING :keepalive\r\n'), 1)
+            self.assertEqual(replies[-1], {'type': 'disconnect', 'message': 'irc.arynwood.com stopped answering, so the connection was dropped.'})
+            self.assertTrue(writer.closed)
 
     def test_a_member_stays_in_the_room(self):
         room = chat.Room('#RogueFest', 'k3y', True)
