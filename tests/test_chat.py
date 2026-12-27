@@ -1,4 +1,6 @@
 import asyncio
+import concurrent.futures
+import contextlib
 import os
 import unittest
 from unittest.mock import patch
@@ -38,7 +40,8 @@ class ChatTests(unittest.TestCase):
                 reader.feed_eof()
             return reader, writer
         with patch.object(irc.asyncio, 'open_connection', connect):
-            with client.websocket_connect('/api/chat/ws') as ws:
+            # TestClient cancels the app as it hangs up, sometimes before the relay has said goodbye to IRC. A real server doesn't.
+            with contextlib.suppress(concurrent.futures.CancelledError), client.websocket_connect('/api/chat/ws') as ws:
                 ws.send_json(first)
                 while True:
                     reply = ws.receive_json(); replies.append(reply)
