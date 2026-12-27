@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Welcome } from './Welcome'
@@ -81,7 +81,7 @@ it('loads a branded welcome with its logo, links, title and accent',async()=>{
  expect(screen.getByRole('link',{name:'Website'})).toHaveAttribute('href','https://festival.example')
  expect(screen.getByRole('link',{name:'Shop'})).toHaveAttribute('href','https://shop.example')
  expect(screen.getByRole('link',{name:'Runs on Arynwood Grove'})).toHaveAttribute('href','https://arynwood.com/community/')
- expect(document.title).toBe('Festival Friends')
+ await waitFor(()=>expect(document.title).toBe('Festival Friends')) // set in an effect, just after the heading appears
  expect(document.querySelector('.welcome')).toHaveStyle({'--accent':'#aaffcc'})
  expect(screen.queryByText('Life, together.')).toBeNull()
  expect(screen.queryByText('Arynwood Grove')).toBeNull()
