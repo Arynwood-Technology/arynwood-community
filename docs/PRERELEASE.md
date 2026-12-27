@@ -1,8 +1,17 @@
 # Arynwood Grove release notes
 
-Version: `0.7.6`
+Version: `0.7.7`
 
 Arynwood Community is now **Arynwood Grove**: "The Grove, your community – your choices." A Community 0.3 install upgrades in place.
+
+## 0.7.7
+
+A maintenance release. Nothing changes for members, and an update keeps your data and settings.
+
+Updates
+
+- **The server runs on current packages:** FastAPI 0.168.4, Starlette 1.11.2, Pydantic 2.14.4, Uvicorn 0.58 and python-socks 3.2.2, from the hash-locked list.
+- **The members' page is built with current tools.** This clears published advisories in Vite, cross-spawn and minimatch. They run only when the page is built, never on a Grove server or in a member's browser.
 
 ## 0.7.6
 
